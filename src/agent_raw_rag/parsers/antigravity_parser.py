@@ -5,14 +5,41 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 
 from ..models import NormalizedTurn, SessionMetadata
 from .sanitizer import DeterministicSanitizer
 
 logger = logging.getLogger(__name__)
+
+
+def _uri_to_local_path(uri: str) -> str:
+    """Convert a file:// URI (or raw path) into a clean local filesystem path."""
+    cleaned = uri.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("file://"):
+        return unquote(urlparse(cleaned).path)
+    return cleaned
+
+
+def _find_summaries_db(transcript_path: Path) -> Optional[Path]:
+    """Locate conversation_summaries.db adjacent to the parent 'brain' directory."""
+    try:
+        parts = transcript_path.parts
+        if "brain" in parts:
+            brain_idx = parts.index("brain")
+            if brain_idx > 0:
+                candidate = Path(*parts[:brain_idx]) / "conversation_summaries.db"
+                if candidate.is_file():
+                    return candidate
+    except Exception:
+        pass
+    return None
 
 
 def _parse_iso_time(ts_val: Any) -> Optional[datetime]:
@@ -33,6 +60,61 @@ def _parse_iso_time(ts_val: Any) -> Optional[datetime]:
 class AntigravityParser:
     def __init__(self, sanitizer: Optional[DeterministicSanitizer] = None):
         self.sanitizer = sanitizer or DeterministicSanitizer()
+        self._workspace_cache: Dict[Path, Tuple[float, Dict[str, str]]] = {}
+
+    def _lookup_workspace_path(self, transcript_path: Path, session_id: str) -> str:
+        """Read workspace_uris from conversation_summaries.db in read-only mode (cached by mtime)."""
+        db_path = _find_summaries_db(transcript_path)
+        if db_path is None:
+            return ""
+
+        try:
+            mtime = db_path.stat().st_mtime
+        except OSError:
+            return ""
+
+        cached = self._workspace_cache.get(db_path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1].get(session_id, "")
+
+        mapping: Dict[str, str] = {}
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT conversation_id, workspace_uris
+                FROM conversation_summaries
+                WHERE workspace_uris IS NOT NULL AND workspace_uris NOT IN ('', '[]')
+                """
+            )
+            for conv_id, raw_uris in cur.fetchall():
+                if not conv_id or not raw_uris:
+                    continue
+                try:
+                    uris = json.loads(raw_uris)
+                except Exception:
+                    continue
+                if isinstance(uris, list):
+                    for uri in uris:
+                        if isinstance(uri, str) and uri.strip():
+                            local_path = _uri_to_local_path(uri)
+                            if local_path:
+                                mapping[str(conv_id)] = local_path
+                                break
+            self._workspace_cache[db_path] = (mtime, mapping)
+        except Exception as e:
+            logger.debug("Could not read workspace_uris from %s: %s", db_path, e)
+            return ""
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        return mapping.get(session_id, "")
 
     def parse_file_incremental(
         self,
@@ -70,15 +152,16 @@ class AntigravityParser:
         except Exception:
             session_id = path.stem
 
+        project_path = self._lookup_workspace_path(path, session_id)
+
         if start_offset >= file_size:
             meta = SessionMetadata(
                 session_id=session_id,
                 agent="antigravity",
-                project_path="",
+                project_path=project_path,
             )
             return [], start_offset, meta
 
-        project_path = ""
         git_branch = ""
         first_timestamp: Optional[datetime] = None
 
@@ -139,16 +222,16 @@ class AntigravityParser:
 
                 ev_type = event.get("type")
 
-                # Extract project path or workspace if present in content
+                # Fallback: extract project path from content if summaries DB had none
                 content_str = str(event.get("content") or "")
                 if not project_path and content_str:
                     ws_match = re.search(r"Active Workspaces:\s*\n\s*-\s*([^\n\r]+)", content_str)
                     if ws_match:
-                        project_path = ws_match.group(1).strip()
+                        project_path = ws_match.group(1).split("\\n")[0].strip().strip('"\'')
                     else:
                         cwd_match = re.search(r"Command Working Directory:\s*([^\n\r]+)", content_str)
                         if cwd_match:
-                            project_path = cwd_match.group(1).strip()
+                            project_path = cwd_match.group(1).split("\\n")[0].strip().strip('"\'')
 
                 if ev_type == "USER_INPUT":
                     # Flush any pending actions before new user turn

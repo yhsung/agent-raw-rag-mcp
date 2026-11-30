@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from agent_raw_rag.parsers.antigravity_parser import AntigravityParser
 from agent_raw_rag.parsers.sanitizer import DeterministicSanitizer
@@ -185,3 +186,58 @@ def test_antigravity_parser_incremental(tmp_path: Path):
     assert len(turns2) == 1
     assert turns2[0].content == "First response"
     assert offset2 > offset1
+
+
+def test_antigravity_parser_workspace_from_summaries_db(tmp_path: Path):
+    db_path = tmp_path / "conversation_summaries.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO conversation_summaries (conversation_id, workspace_uris) VALUES (?, ?)",
+        (
+            "ag-db-sess-1",
+            '["file:///Volumes/Samsung970EVOPlus/dev-projects/my%20app"]',
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    brain_dir = tmp_path / "brain" / "ag-db-sess-1" / ".system_generated" / "logs"
+    brain_dir.mkdir(parents=True)
+    transcript_file = brain_dir / "transcript.jsonl"
+
+    ev1 = {
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "created_at": "2026-11-30T15:00:00Z",
+        "content": "<USER_REQUEST>Check workspace lookup</USER_REQUEST>",
+    }
+    ev2 = {
+        "step_index": 1,
+        "type": "PLANNER_RESPONSE",
+        "created_at": "2026-11-30T15:00:05Z",
+        "content": "Command Working Directory: /fake/demo",
+    }
+    with open(transcript_file, "w", encoding="utf-8") as f:
+        f.write(json.dumps(ev1) + "\n")
+
+    parser = AntigravityParser()
+    turns1, offset1, meta1 = parser.parse_file_incremental(transcript_file, start_offset=0)
+
+    expected_path = "/Volumes/Samsung970EVOPlus/dev-projects/my app"
+    assert meta1.session_id == "ag-db-sess-1"
+    assert meta1.project_path == expected_path
+    assert len(turns1) == 1
+    assert turns1[0].project_path == expected_path
+
+    # Append event containing a fake Command Working Directory and parse incrementally
+    with open(transcript_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps(ev2) + "\n")
+
+    turns2, offset2, meta2 = parser.parse_file_incremental(transcript_file, start_offset=offset1)
+    assert offset2 > offset1
+    assert meta2.project_path == expected_path
+    assert len(turns2) == 1
+    assert turns2[0].project_path == expected_path
