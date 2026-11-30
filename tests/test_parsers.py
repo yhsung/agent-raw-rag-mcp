@@ -110,3 +110,80 @@ def test_omp_parser_incremental(tmp_path: Path):
     assert turns[1].role == "action"
     assert turns[2].role == "assistant"
     assert meta.session_id == "omp-1"
+
+
+def test_omp_parser_strips_tool_result_and_internal_roles(tmp_path: Path):
+    parser = OmpParser()
+    jsonl_file = tmp_path / "omp_noise.jsonl"
+
+    huge_file_output = "\n".join([f"line {i}: sensitive source code" for i in range(200)])
+    bash_err_output = "\n".join([f"err line {i}" for i in range(30)])
+    events = [
+        {"type": "session", "id": "omp-noise-1", "cwd": "/project/strata", "timestamp": "2026-11-30T10:00:00Z"},
+        {"type": "message", "timestamp": "2026-11-30T10:00:01Z", "message": {"role": "developer", "content": [{"type": "text", "text": "<system-reminder>incomplete todos</system-reminder>"}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:01Z", "message": {"role": "custom", "content": "<system-reminder>host registry</system-reminder>"}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:02Z", "message": {"role": "user", "content": [{"type": "text", "text": "Fix the build error"}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:03Z", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "Reading file first"}, {"type": "toolCall", "name": "read", "arguments": {"path": "main.py"}}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:04Z", "message": {"role": "toolResult", "toolName": "read", "isError": False, "content": [{"type": "text", "text": huge_file_output}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:05Z", "message": {"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "arguments": {"command": "pytest -q"}}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:06Z", "message": {"role": "toolResult", "toolName": "bash", "isError": True, "details": {"exitCode": 2}, "content": [{"type": "text", "text": bash_err_output}]}},
+        {"type": "message", "timestamp": "2026-11-30T10:00:07Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Build failed with exit 2."}]}},
+    ]
+    with open(jsonl_file, "w", encoding="utf-8") as f:
+        for ev in events:
+            f.write(json.dumps(ev) + "\n")
+
+    turns, offset1, meta = parser.parse_file_incremental(jsonl_file, start_offset=0)
+    assert offset1 == jsonl_file.stat().st_size
+    assert meta.session_id == "omp-noise-1"
+    assert [t.role for t in turns] == ["user", "action", "assistant"]
+    assert turns[0].content == "Fix the build error"
+    assert "[read] main.py" in turns[1].content
+    assert "[bash] pytest -q (exit 2)" in turns[1].content
+    assert "err line 29" in turns[1].content
+    assert "err line 0" not in turns[1].content
+    assert turns[2].content == "Build failed with exit 2."
+    joined = "\n".join(t.content for t in turns)
+    assert "sensitive source code" not in joined
+    assert "incomplete todos" not in joined
+    assert "host registry" not in joined
+
+
+def test_codex_parser_skips_guardian_and_strips_internal_wrappers(tmp_path: Path):
+    parser = CodexParser()
+
+    guardian_file = tmp_path / "rollout-guardian.jsonl"
+    guardian_events = [
+        {"type": "session_meta", "timestamp": "2026-11-21T10:00:00Z", "payload": {"id": "guard-1", "cwd": "/proj", "source": {"subagent": {"other": "guardian"}}}},
+        {"type": "response_item", "timestamp": "2026-11-21T10:00:01Z", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "The following is the Codex agent history..."}]}},
+    ]
+    with open(guardian_file, "w", encoding="utf-8") as f:
+        for ev in guardian_events:
+            f.write(json.dumps(ev) + "\n")
+
+    g_turns, g_offset, g_meta = parser.parse_file_incremental(guardian_file, start_offset=0)
+    assert g_turns == []
+    assert g_offset == guardian_file.stat().st_size
+    assert g_meta.session_id == "guard-1"
+
+    normal_file = tmp_path / "rollout-normal.jsonl"
+    wrapped_user = (
+        "# AGENTS.md instructions for /proj\n\n<INSTRUCTIONS>\nhuge instructions\n</INSTRUCTIONS>\n"
+        "<environment_context><cwd>/proj</cwd></environment_context>\n"
+        "<codex_internal_context source=\"goal\">Continue working toward goal</codex_internal_context>\n"
+        "Please optimize the MLX batching."
+    )
+    normal_events = [
+        {"type": "session_meta", "timestamp": "2026-11-21T10:00:00Z", "payload": {"id": "codex-real-1", "cwd": "/proj", "source": "cli"}},
+        {"type": "response_item", "timestamp": "2026-11-21T10:00:01Z", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": wrapped_user}]}},
+        {"type": "response_item", "timestamp": "2026-11-21T10:00:02Z", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<codex_internal_context source=\"goal\">internal only</codex_internal_context>"}]}},
+        {"type": "response_item", "timestamp": "2026-11-21T10:00:03Z", "payload": {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Optimized."}]}},
+    ]
+    with open(normal_file, "w", encoding="utf-8") as f:
+        for ev in normal_events:
+            f.write(json.dumps(ev) + "\n")
+
+    n_turns, _, _ = parser.parse_file_incremental(normal_file, start_offset=0)
+    assert [t.role for t in n_turns] == ["user", "assistant"]
+    assert n_turns[0].content == "Please optimize the MLX batching."
+    assert n_turns[1].content == "Optimized."

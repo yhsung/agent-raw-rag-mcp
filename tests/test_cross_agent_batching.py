@@ -131,3 +131,90 @@ def test_cross_agent_batching_single_forward_pass(tmp_path: Path):
             assert r["embedding"] is not None
             arr = np.frombuffer(r["embedding"], dtype=np.float32)
             assert len(arr) == 64
+
+
+def test_collect_omp_skips_advisor_and_changes_files(tmp_path: Path):
+    db_file = tmp_path / "raw_rag_omp_filter.db"
+    omp_dir = tmp_path / "omp_sessions"
+    proj_dir = omp_dir / "--Volumes-proj--"
+    sub_dir = proj_dir / "sess-1"
+    sub_dir.mkdir(parents=True)
+
+    real_file = proj_dir / "2026-11-30T10-00-00_sess-1.jsonl"
+    real_file.write_text(
+        json.dumps({"type": "session", "id": "sess-1", "cwd": "/proj", "timestamp": "2026-11-30T10:00:00Z"}) + "\n"
+        + json.dumps({"type": "message", "timestamp": "2026-11-30T10:00:01Z", "message": {"role": "user", "content": [{"type": "text", "text": "Real user prompt"}]}}) + "\n",
+        encoding="utf-8",
+    )
+
+    for ignored_name in ["__advisor.jsonl", "__advisor.default.jsonl", "changes.jsonl"]:
+        (sub_dir / ignored_name).write_text(
+            json.dumps({"type": "session", "id": f"ignored-{ignored_name}", "cwd": "/proj", "timestamp": "2026-11-30T10:00:00Z"}) + "\n"
+            + json.dumps({"type": "message", "timestamp": "2026-11-30T10:00:01Z", "message": {"role": "user", "content": [{"type": "text", "text": "Should be ignored"}]}}) + "\n",
+            encoding="utf-8",
+        )
+
+    cfg = AppConfig(
+        storage=StorageConfig(sqlite_path=str(db_file)),
+        sources=SourcesConfig(
+            claude_code=SourceItemConfig(enabled=False, path=""),
+            codex=SourceItemConfig(enabled=False, path=""),
+            opencode=SourceItemConfig(enabled=False, path=""),
+            oh_my_pi=SourceItemConfig(enabled=True, path=str(omp_dir)),
+            antigravity=SourceItemConfig(enabled=False, path=""),
+        ),
+    )
+    engine = IngestionEngine(cfg)
+    updates, stats = engine.collect_omp()
+    assert stats.sessions_scanned == 1
+    assert len(updates) == 1
+    assert updates[0].meta.session_id == "sess-1"
+
+
+def test_checkpointed_commit_splits_large_backlog(tmp_path: Path):
+    db_file = tmp_path / "raw_rag_checkpoint_test.db"
+    omp_dir = tmp_path / "omp_sessions" / "--proj--"
+    omp_dir.mkdir(parents=True)
+
+    # Create 3 independent sessions, each producing multiple chunks (>512 tokens each)
+    long_text = " ".join(f"token{i}" for i in range(300))
+    for idx in range(3):
+        f = omp_dir / f"2026-11-30T10-0{idx}-00_s{idx}.jsonl"
+        f.write_text(
+            json.dumps({"type": "session", "id": f"s-{idx}", "cwd": "/proj", "timestamp": f"2026-11-30T10:0{idx}:00Z"}) + "\n"
+            + json.dumps({"type": "message", "timestamp": f"2026-11-30T10:0{idx}:01Z", "message": {"role": "user", "content": [{"type": "text", "text": long_text}]}}) + "\n",
+            encoding="utf-8",
+        )
+
+    cfg = AppConfig(
+        storage=StorageConfig(sqlite_path=str(db_file)),
+        sources=SourcesConfig(
+            claude_code=SourceItemConfig(enabled=False, path=""),
+            codex=SourceItemConfig(enabled=False, path=""),
+            opencode=SourceItemConfig(enabled=False, path=""),
+            oh_my_pi=SourceItemConfig(enabled=True, path=str(omp_dir.parent)),
+            antigravity=SourceItemConfig(enabled=False, path=""),
+        ),
+    )
+    engine = IngestionEngine(cfg)
+    engine.retriever.embed_texts = MagicMock(
+        side_effect=lambda texts: [np.ones(64, dtype=np.float32) for _ in texts]
+    )
+
+    orig_commit = engine.store.commit_batch_updates
+    commit_calls = []
+
+    def tracked_commit(batch):
+        commit_calls.append(len(batch))
+        return orig_commit(batch)
+
+    engine.store.commit_batch_updates = tracked_commit  # type: ignore[method-assign]
+
+    updates, _ = engine.collect_omp()
+    assert len(updates) == 3
+    committed = engine._execute_batch_embedding_and_commit(
+        updates, max_batch_size=64, commit_every_chunks=2
+    )
+    assert committed == sum(len(u.tail_chunks) for u in updates)
+    assert len(commit_calls) >= 2
+    assert sum(commit_calls) == 3

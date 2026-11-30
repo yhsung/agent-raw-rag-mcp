@@ -57,6 +57,7 @@ class CodexParser:
 
         # Collect pending tool actions within a turn
         pending_actions: List[str] = []
+        ts: Optional[datetime] = None
 
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             if start_offset > 0:
@@ -115,6 +116,18 @@ class CodexParser:
                         git_info = payload.get("git")
                         if isinstance(git_info, dict) and git_info.get("branch"):
                             git_branch = git_info["branch"]
+                        source = payload.get("source")
+                        if isinstance(source, dict):
+                            subagent = source.get("subagent")
+                            if isinstance(subagent, dict) and subagent.get("other") == "guardian":
+                                meta = SessionMetadata(
+                                    session_id=session_id,
+                                    agent="codex",
+                                    project_path=project_path,
+                                    git_branch=git_branch,
+                                    created_at=first_timestamp,
+                                )
+                                return [], file_size, meta
 
                 elif ev_type == "turn_context":
                     if isinstance(payload, dict):

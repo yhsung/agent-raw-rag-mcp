@@ -181,6 +181,7 @@ class MLXRetriever:
 
         results: List[Optional[np.ndarray]] = [None] * len(texts)
         missing_indices: List[int] = []
+        missing_keys: List[str] = []
         encoded: List[List[int]] = []
 
         for i, text in enumerate(texts):
@@ -193,6 +194,7 @@ class MLXRetriever:
                 results[i] = self._embed_cache[ckey]
             else:
                 missing_indices.append(i)
+                missing_keys.append(ckey)
                 ids = tokenizer.encode(clean_text)
                 if len(ids) > max_length:
                     ids = ids[: max_length - 1] + [ids[-1]]
@@ -221,7 +223,7 @@ class MLXRetriever:
                     vec = np_vecs[local_idx]
                     results[orig_idx] = vec
                     if len(self._embed_cache) < 20000:
-                        self._embed_cache[clean_text] = vec
+                        self._embed_cache[missing_keys[k]] = vec
                 mx.clear_cache()
 
         return results  # type: ignore[return-value]

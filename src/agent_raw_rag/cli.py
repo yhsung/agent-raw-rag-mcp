@@ -93,40 +93,88 @@ class IngestionEngine:
         )
 
     def _execute_batch_embedding_and_commit(
-        self, updates: List[PendingSessionUpdate], max_batch_size: int = 64
+        self,
+        updates: List[PendingSessionUpdate],
+        max_batch_size: int = 64,
+        commit_every_chunks: int = 512,
     ) -> int:
-        """Batch embed all tail chunks across sessions in single or sliced forward passes,
+        """Batch embed tail chunks and commit in checkpointed atomic windows.
 
-        then commit changes atomically.
+        Groups updates by src_key so multi-session sources (e.g. OpenCode) never
+        split a shared cursor across separate transactions.
         """
         if not updates:
             return 0
 
-        flat_tail_chunks = [c for u in updates for c in u.tail_chunks]
-        if flat_tail_chunks:
-            total_chunks = len(flat_tail_chunks)
-            total_batches = (total_chunks + max_batch_size - 1) // max_batch_size
-            print(
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Processing {len(updates)} sessions with {total_chunks} tail chunks ({total_batches} batches)...",
-                flush=True,
-            )
-            all_texts = [c.content for c in flat_tail_chunks]
-            for batch_num, i in enumerate(range(0, len(all_texts), max_batch_size), start=1):
-                batch_texts = all_texts[i : i + max_batch_size]
-                batch_chunks = flat_tail_chunks[i : i + max_batch_size]
-                t_b0 = time.perf_counter()
-                embeddings = self.retriever.embed_texts(batch_texts)
-                for c, emb in zip(batch_chunks, embeddings):
-                    c.embedding = emb
-                elapsed_b = (time.perf_counter() - t_b0) * 1000.0
+        # Preserve insertion order while grouping updates sharing the same src_key
+        atomic_groups: List[List[PendingSessionUpdate]] = []
+        key_to_group_idx: Dict[str, int] = {}
+        for u in updates:
+            if u.src_key and u.src_key in key_to_group_idx:
+                atomic_groups[key_to_group_idx[u.src_key]].append(u)
+            else:
+                if u.src_key:
+                    key_to_group_idx[u.src_key] = len(atomic_groups)
+                atomic_groups.append([u])
+
+        windows: List[List[PendingSessionUpdate]] = []
+        cur_window: List[PendingSessionUpdate] = []
+        cur_window_chunks = 0
+        for grp in atomic_groups:
+            grp_chunks = sum(len(u.tail_chunks) for u in grp)
+            if cur_window and (cur_window_chunks + grp_chunks > commit_every_chunks):
+                windows.append(cur_window)
+                cur_window = list(grp)
+                cur_window_chunks = grp_chunks
+            else:
+                cur_window.extend(grp)
+                cur_window_chunks += grp_chunks
+        if cur_window:
+            windows.append(cur_window)
+
+        total_all_chunks = sum(len(u.tail_chunks) for u in updates)
+        total_windows = len(windows)
+        total_committed_chunks = 0
+
+        for win_idx, win in enumerate(windows, start=1):
+            flat_tail_chunks = [c for u in win for c in u.tail_chunks]
+            if flat_tail_chunks:
+                total_chunks = len(flat_tail_chunks)
+                total_batches = (total_chunks + max_batch_size - 1) // max_batch_size
+                prefix = (
+                    f"[Checkpoint {win_idx}/{total_windows}] "
+                    if total_windows > 1
+                    else ""
+                )
                 print(
-                    f"  -> Embedded batch {batch_num}/{total_batches} ({len(batch_texts)} chunks, {elapsed_b:.0f}ms)",
+                    f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {prefix}Processing {len(win)} sessions with {total_chunks} tail chunks ({total_batches} batches; total pending: {total_all_chunks})...",
                     flush=True,
                 )
+                all_texts = [c.content for c in flat_tail_chunks]
+                for batch_num, i in enumerate(range(0, len(all_texts), max_batch_size), start=1):
+                    batch_texts = all_texts[i : i + max_batch_size]
+                    batch_chunks = flat_tail_chunks[i : i + max_batch_size]
+                    t_b0 = time.perf_counter()
+                    embeddings = self.retriever.embed_texts(batch_texts)
+                    for c, emb in zip(batch_chunks, embeddings):
+                        c.embedding = emb
+                    elapsed_b = (time.perf_counter() - t_b0) * 1000.0
+                    print(
+                        f"  -> Embedded batch {batch_num}/{total_batches} ({len(batch_texts)} chunks, {elapsed_b:.0f}ms)",
+                        flush=True,
+                    )
 
-        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Committing to database...", flush=True)
-        self.store.commit_batch_updates(updates)
-        return len(flat_tail_chunks)
+            print(
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] Committing checkpoint {win_idx}/{total_windows} ({len(win)} sessions) to database...",
+                flush=True,
+            )
+            self.store.commit_batch_updates(win)
+            total_committed_chunks += len(flat_tail_chunks)
+            # Release transient embeddings from memory after durable commit
+            for c in flat_tail_chunks:
+                c.embedding = None
+
+        return total_committed_chunks
 
     def collect_claude(self) -> Tuple[List[PendingSessionUpdate], IngestionStats]:
         stats = IngestionStats(agent="claude")
@@ -138,7 +186,7 @@ class IngestionEngine:
         if not root_dir.is_dir():
             return updates, stats
 
-        for jsonl_path in root_dir.glob("*/*.jsonl"):
+        for jsonl_path in sorted(root_dir.glob("*/*.jsonl")):
             stats.sessions_scanned += 1
             src_key = f"claude:{jsonl_path}"
             cursor = self.store.get_cursor(src_key)
@@ -179,7 +227,7 @@ class IngestionEngine:
         if not root_dir.is_dir():
             return updates, stats
 
-        for jsonl_path in root_dir.glob("**/rollout-*.jsonl"):
+        for jsonl_path in sorted(root_dir.glob("**/rollout-*.jsonl")):
             stats.sessions_scanned += 1
             src_key = f"codex:{jsonl_path}"
             cursor = self.store.get_cursor(src_key)
@@ -269,8 +317,12 @@ class IngestionEngine:
         if not root_dir.is_dir():
             return updates, stats
 
-        for jsonl_path in root_dir.glob("**/*.jsonl"):
-            if ".lock" in jsonl_path.name:
+        for jsonl_path in sorted(root_dir.glob("**/*.jsonl")):
+            if (
+                ".lock" in jsonl_path.name
+                or jsonl_path.name.startswith("__advisor")
+                or jsonl_path.name == "changes.jsonl"
+            ):
                 continue
             stats.sessions_scanned += 1
             src_key = f"omp:{jsonl_path}"
@@ -313,7 +365,7 @@ class IngestionEngine:
             return updates, stats
 
         # Traverse brain directories for transcript.jsonl
-        for transcript_path in root_dir.glob("*/.system_generated/logs/transcript.jsonl"):
+        for transcript_path in sorted(root_dir.glob("*/.system_generated/logs/transcript.jsonl")):
             stats.sessions_scanned += 1
             src_key = f"antigravity:{transcript_path}"
             cursor = self.store.get_cursor(src_key)

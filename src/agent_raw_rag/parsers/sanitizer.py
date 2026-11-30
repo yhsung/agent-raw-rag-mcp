@@ -35,9 +35,27 @@ class DeterministicSanitizer:
         """100% preservation of user input. Strip purely internal UI wrapper tags if present."""
         if not text:
             return ""
-        # Remove common CLI wrapper caveats that provide no information
+        # Remove common CLI wrapper caveats and Codex system-injected context blocks
         text = re.sub(
             r"<local-command-caveat>.*?</local-command-caveat>",
+            "",
+            text,
+            flags=re.DOTALL,
+        )
+        text = re.sub(
+            r"<codex_internal_context\b[^>]*>.*?</codex_internal_context>",
+            "",
+            text,
+            flags=re.DOTALL,
+        )
+        text = re.sub(
+            r"<environment_context>.*?</environment_context>",
+            "",
+            text,
+            flags=re.DOTALL,
+        )
+        text = re.sub(
+            r"# AGENTS\.md instructions for [^\n]*\n+<INSTRUCTIONS>.*?</INSTRUCTIONS>",
             "",
             text,
             flags=re.DOTALL,
