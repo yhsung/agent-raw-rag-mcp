@@ -45,6 +45,9 @@ sources:
   antigravity:
     enabled: true
     brain_dir: "~/.gemini/antigravity-cli/brain"
+  copilot:
+    enabled: true
+    sessions_dir: "~/.copilot/session-state"
 
 storage:
   backend: "sqlite" # "sqlite" or "pgvector"

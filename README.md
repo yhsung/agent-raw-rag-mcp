@@ -4,7 +4,7 @@
   <b>English</b> | <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
-> Cross-agent Raw-RAG incremental memory retrieval and indexing MCP service shared across **Claude Code**, **Codex CLI**, **OpenCode**, **Oh My Pi**, and **Antigravity**.
+> Cross-agent Raw-RAG incremental memory retrieval and indexing MCP service shared across **Claude Code**, **Codex CLI**, **OpenCode**, **Oh My Pi**, **Antigravity**, and **GitHub Copilot CLI**.
 
 ---
 
@@ -15,7 +15,7 @@ Traditional coding agents face three critical challenges when handling long-hori
 1. **Eliminating Rolling Summarization Amnesia (`/compact`)**:
    Empirical research demonstrates that agent-native `/compact` commands (rolling LLM summarization) cause a **21.9% permanent representation loss**. `agent-raw-rag-mcp` maintains an append-only sidecar preserving 100% raw conversational slices, allowing lossless, on-demand context recovery after compaction.
 2. **Cross-Coding-Agent Memory Interoperability**:
-   Architectural decisions, debugging context, and test trial trails across Claude Code, Codex CLI, OpenCode, Oh My Pi, and Antigravity within the same project are indexed into a unified store—ensuring zero context loss when switching tools.
+   Architectural decisions, debugging context, and test trial trails across Claude Code, Codex CLI, OpenCode, Oh My Pi, Antigravity, and GitHub Copilot CLI within the same project are indexed into a unified store—ensuring zero context loss when switching tools.
 3. **Zero-LLM Ingestion & Zero Local Reader LLM**:
    - **Ingestion Pipeline**: Combines a Deterministic Sanitizer with $O(\Delta L)$ incremental tail-only chunking, making **exactly 0 LLM calls**.
    - **Retrieval Pipeline**: Executes on Apple Silicon MLX with `Qwen3-Embedding-4B` (Dense coarse ranking Top-128) + `Qwen3-Reranker-4B` (Cross-Encoder reranking Top-15). Retrieved slices are dynamically expanded into complete conversational turns and passed directly to the host agent (Claude / GPT / Gemini) as the reader, completely eliminating the KV cache and unified memory footprint of a local generation model.
@@ -30,7 +30,7 @@ This project strictly adheres to the empirical principles established in the **`
 flowchart TD
     %% Ingestion Pipeline
     subgraph S1["1. Ingestion Pipeline"]
-        RAW["Raw dialogue & operational logs from 5 agents<br/>(Claude / Codex / OpenCode / OMP / Antigravity)"]
+        RAW["Raw dialogue & operational logs from 6 agents<br/>(Claude / Codex / OpenCode / OMP / Antigravity / Copilot)"]
         
         INV1["[Invariant 1] Zero-LLM Ingestion<br/>Strictly 0 LLM calls for summarization, atomic facts, or triplet extraction"]
         RAW --> INV1
@@ -79,6 +79,7 @@ Based on empirical reverse engineering of each agent's execution model, `agent-r
 | **OpenCode** | `~/.local/share/opencode/opencode.db` | Read-only cursor stream `(opencode_db, time_updated)` | `~/.config/opencode/opencode.jsonc` (`mcp` block) |
 | **Oh My Pi (`omp`/`pi`)** | `~/.omp/agent/sessions/<slug>/*.jsonl` | `(file_path, byte_offset)` | **`~/.omp/agent/mcp.json`** (Root object must be `mcpServers`, supports `type: "stdio"`) |
 | **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` | `(file_path, byte_offset)` | `~/.gemini/config/mcp_config.json` and `settings.json` (`mcpServers`) |
+| **GitHub Copilot CLI** | `~/.copilot/session-state/<uuid>/events.jsonl` | `(file_path, byte_offset)` | `~/.copilot/mcp-config.json` (`mcpServers` with `type: "local"`) |
 
 **OMP uses standard MCP only; no TypeScript extension is required.** With server name `raw-rag`, its tools are exposed as `mcp__raw_rag_search`, `mcp__raw_rag_recent`, `mcp__raw_rag_ingest`, and `mcp__raw_rag_status`. Remove the legacy `~/.omp/agent/extensions/raw-rag.ts` and restart OMP if previously installed; its native `raw_rag_*` tools use an incompatible execution contract. See [migration instructions](./EXAMPLE.md#b-工具入口與舊版遷移).
 
@@ -95,7 +96,7 @@ Based on empirical reverse engineering of each agent's execution model, `agent-r
    - **Parameters**: `project_path: Optional[str]`, `limit_turns: int = 30`
    - **Function**: Retrieves the most recent $N$ conversational turns for a project immediately after session startup or `/compact`.
 3. **`raw_rag_ingest`**
-   - **Parameters**: `agent: Optional[str]` (one of `'claude'`, `'codex'`, `'opencode'`, `'omp'`, `'antigravity'`)
+   - **Parameters**: `agent: Optional[str]` (one of `'claude'`, `'codex'`, `'opencode'`, `'omp'`, `'antigravity'`, `'copilot'`)
    - **Function**: Manually or programmatically triggers incremental log ingestion and vector calculation.
 4. **`raw_rag_status`**
    - **Function**: Returns statistics on indexed sessions, total chunks, and distribution across agent sources.

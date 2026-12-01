@@ -6,6 +6,7 @@ from .codex_parser import CodexParser
 from .opencode_parser import OpenCodeParser
 from .omp_parser import OmpParser
 from .antigravity_parser import AntigravityParser
+from .copilot_parser import CopilotParser
 
 __all__ = [
     "DeterministicSanitizer",
@@ -15,4 +16,5 @@ __all__ = [
     "OpenCodeParser",
     "OmpParser",
     "AntigravityParser",
+    "CopilotParser",
 ]

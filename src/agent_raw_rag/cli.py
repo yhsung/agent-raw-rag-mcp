@@ -33,6 +33,7 @@ from .models import (
 from .parsers.antigravity_parser import AntigravityParser
 from .parsers.claude_parser import ClaudeParser
 from .parsers.codex_parser import CodexParser
+from .parsers.copilot_parser import CopilotParser
 from .parsers.omp_parser import OmpParser
 from .parsers.opencode_parser import OpenCodeParser
 from .parsers.sanitizer import DeterministicSanitizer
@@ -53,6 +54,7 @@ class IngestionEngine:
         self.opencode_parser = OpenCodeParser(self.sanitizer)
         self.omp_parser = OmpParser(self.sanitizer)
         self.antigravity_parser = AntigravityParser(self.sanitizer)
+        self.copilot_parser = CopilotParser(self.sanitizer)
 
     def _prepare_update_for_session(
         self,
@@ -396,6 +398,47 @@ class IngestionEngine:
 
         return updates, stats
 
+    def collect_copilot(self) -> Tuple[List[PendingSessionUpdate], IngestionStats]:
+        stats = IngestionStats(agent="copilot")
+        updates: List[PendingSessionUpdate] = []
+        if not self.config.sources.copilot.enabled:
+            return updates, stats
+
+        root_dir = Path(self.config.sources.copilot.path).expanduser().resolve()
+        if not root_dir.is_dir():
+            return updates, stats
+
+        for events_path in sorted(root_dir.glob("*/events.jsonl")):
+            stats.sessions_scanned += 1
+            src_key = f"copilot:{events_path}"
+            cursor = self.store.get_cursor(src_key)
+            start_offset = cursor.byte_offset if cursor else 0
+
+            try:
+                turns, new_offset, meta = self.copilot_parser.parse_file_incremental(
+                    events_path, start_offset=start_offset
+                )
+            except Exception as e:
+                logger.warning("Error parsing Copilot log %s: %s", events_path, e)
+                continue
+
+            if not turns or new_offset <= start_offset:
+                continue
+
+            upd = self._prepare_update_for_session(
+                meta=meta,
+                new_turns=turns,
+                src_key=src_key,
+                agent="copilot",
+                new_offset=new_offset,
+                new_timestamp=0,
+            )
+            updates.append(upd)
+            stats.new_sessions += 1 if start_offset == 0 else 0
+            stats.new_turns += len(turns)
+
+        return updates, stats
+
     def ingest_claude(self) -> IngestionStats:
         t0 = time.perf_counter()
         updates, stats = self.collect_claude()
@@ -431,6 +474,13 @@ class IngestionEngine:
         stats.duration_ms = (time.perf_counter() - t0) * 1000.0
         return stats
 
+    def ingest_copilot(self) -> IngestionStats:
+        t0 = time.perf_counter()
+        updates, stats = self.collect_copilot()
+        stats.recomputed_chunks = self._execute_batch_embedding_and_commit(updates)
+        stats.duration_ms = (time.perf_counter() - t0) * 1000.0
+        return stats
+
     def ingest_all(self, target_agent: Optional[str] = None) -> List[IngestionStats]:
         t0 = time.perf_counter()
         target = (target_agent or "").lower()
@@ -444,6 +494,7 @@ class IngestionEngine:
             ("opencode", self.collect_opencode),
             ("omp", self.collect_omp),
             ("antigravity", self.collect_antigravity),
+            ("copilot", self.collect_copilot),
         ]
 
         for agent_name, collector_fn in collectors:
@@ -813,7 +864,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--agent",
-        choices=["claude", "codex", "opencode", "omp", "antigravity"],
+        choices=["claude", "codex", "opencode", "omp", "antigravity", "copilot"],
         help="Specify single agent to ingest or inspect",
     )
     parser.add_argument(

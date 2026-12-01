@@ -57,6 +57,7 @@
 │   ├── com.user.agent-raw-rag.plist.template # macOS LaunchAgent 常駐背景守護進程服務樣板
 │   ├── claude_hooks_snippet.json    # Claude Code ~/.claude/settings.json 接線設定
 │   ├── codex_config_snippet.toml    # Codex ~/.codex/config.toml 接線設定
+│   ├── copilot_mcp_snippet.json     # GitHub Copilot CLI ~/.copilot/mcp-config.json 接線設定
 │   └── opencode_snippet.json        # OpenCode ~/.config/opencode/opencode.json 接線設定
 ├── docs/
 │   └── PUBLISHING.md                # PyPI 打包稽核、TestPyPI 演練與發布 SOP
@@ -91,7 +92,8 @@
 │       │   ├── codex_parser.py      # 解析 ~/.codex/sessions/**/rollout-*.jsonl (增量 byte_offset)
 │       │   ├── opencode_parser.py   # 解析 ~/.local/share/opencode/opencode.db (SQLite time_created 游標)
 │       │   ├── omp_parser.py        # 解析 ~/.omp/agent/sessions/<slug>/*.jsonl (增量 byte_offset)
-│       │   └── antigravity_parser.py # 解析 ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl
+│       │   ├── antigravity_parser.py # 解析 ~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl
+│       │   └── copilot_parser.py    # 解析 ~/.copilot/session-state/<uuid>/events.jsonl (搭配 workspace.yaml)
 │       ├── engine/
 │       │   ├── __init__.py
 │       │   ├── chunker.py           # 移植 RAGAdapter.add_incremental_message + _build_turn_context
@@ -103,6 +105,7 @@
     ├── test_sanitizer.py
     ├── test_incremental_chunker.py
     ├── test_parsers.py
+    ├── test_copilot_parser.py
     ├── test_status_cli.py
     ├── test_two_stage_deferred_retrieval.py
     ├── test_retrieval_real_weights.py
@@ -141,7 +144,7 @@ Branch: {git_branch}
 
 ---
 
-## 3. 五大 CLI 工具解析器規格（`src/agent_raw_rag/parsers/`）
+## 3. 六大 CLI 工具解析器規格（`src/agent_raw_rag/parsers/`）
 
 | 解析器 | 本機資料路徑 | 增量游標（Cursor Key） | 欄位提取重點 |
 | :--- | :--- | :--- | :--- |
@@ -150,6 +153,7 @@ Branch: {git_branch}
 | **`opencode_parser.py`** | `~/.local/share/opencode/opencode.db` | `(session_id, last_part_time_created)` | 以唯讀模式連線 `file:...?mode=ro`；查詢 `session`、`message`、`part` 表；僅提取文字與工具名稱摘要，**跳過 `part` 表中數 MB 的 raw tool output**。 |
 | **`omp_parser.py`** | `~/.omp/agent/sessions/<slug>/*.jsonl` | `(file_path, byte_offset)` | 解析 Oh My Pi 的 session JSONL 事件（`user`、`assistant`、`toolResult`）與專案路徑。 |
 | **`antigravity_parser.py`** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` | `(file_path, byte_offset)` | 解析 Google Antigravity 的 JSONL 事件流（`USER_INPUT`、`PLANNER_RESPONSE`、工具摘要）與專案工作區路徑。 |
+| **`copilot_parser.py`** | `~/.copilot/session-state/<uuid>/events.jsonl` | `(file_path, byte_offset)` | 讀取 `workspace.yaml` 取得 `cwd`/`branch`；解析 `user.message`、`human_response.recorded`、`assistant.message` 與 `tool.execution_*`，過濾子代理與 `memory`/`autopilot` 系統提示。 |
 
 ---
 

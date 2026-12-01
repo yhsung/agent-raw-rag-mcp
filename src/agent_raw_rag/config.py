@@ -89,6 +89,11 @@ class SourcesConfig:
             enabled=True, path="~/.gemini/antigravity-cli/brain"
         )
     )
+    copilot: SourceItemConfig = field(
+        default_factory=lambda: SourceItemConfig(
+            enabled=True, path="~/.copilot/session-state"
+        )
+    )
 
 
 def default_sqlite_path() -> str:
@@ -131,6 +136,7 @@ class AppConfig:
         self.sources.opencode.path = str(Path(self.sources.opencode.path).expanduser())
         self.sources.oh_my_pi.path = str(Path(self.sources.oh_my_pi.path).expanduser())
         self.sources.antigravity.path = str(Path(self.sources.antigravity.path).expanduser())
+        self.sources.copilot.path = str(Path(self.sources.copilot.path).expanduser())
 
 
 def load_config(config_path: Optional[str] = None) -> AppConfig:
@@ -226,6 +232,7 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
     opencode_d = src_d.get("opencode", {})
     omp_d = src_d.get("oh_my_pi", {})
     ag_d = src_d.get("antigravity", {})
+    cop_d = src_d.get("copilot", {})
 
     src_cfg = SourcesConfig(
         claude_code=SourceItemConfig(
@@ -247,6 +254,10 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
         antigravity=SourceItemConfig(
             enabled=ag_d.get("enabled", True),
             path=ag_d.get("brain_dir", ag_d.get("path", "~/.gemini/antigravity-cli/brain")),
+        ),
+        copilot=SourceItemConfig(
+            enabled=cop_d.get("enabled", True),
+            path=cop_d.get("sessions_dir", cop_d.get("path", "~/.copilot/session-state")),
         ),
     )
 

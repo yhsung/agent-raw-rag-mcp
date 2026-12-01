@@ -1,4 +1,4 @@
-"""MCP Server for Raw-RAG incremental memory retrieval across Claude Code, Codex, OpenCode, and Oh My Pi."""
+"""MCP Server for Raw-RAG incremental memory retrieval across Claude Code, Codex, OpenCode, Oh My Pi, Antigravity, and GitHub Copilot CLI."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def raw_rag_search(
     before_date: Optional[str] = None,
     top_k: int = 15,
 ) -> str:
-    """Retrieve historical conversational memory across Claude Code, Codex, OpenCode, and Oh My Pi.
+    """Retrieve historical conversational memory across Claude Code, Codex, OpenCode, Oh My Pi, Antigravity, and GitHub Copilot CLI.
 
     Executes Raw-RAG two-stage bounded retrieval (Dense Top-128 -> Cross-Encoder Top-15),
     chronological reordering, and display-time turn expansion with deduplication.
@@ -53,7 +53,7 @@ def raw_rag_search(
     Args:
         query: Natural language question or search terms.
         project_path: Restrict search to project directory (or '*' for all projects).
-        agent: Filter by agent ('claude', 'codex', 'opencode', 'omp').
+        agent: Filter by agent ('claude', 'codex', 'opencode', 'omp', 'antigravity', 'copilot').
         after_date: Filter turns after date (YYYY-MM-DD).
         before_date: Filter turns before date (YYYY-MM-DD).
         top_k: Maximum number of expanded memory passages to return (default 15).
@@ -134,7 +134,7 @@ def raw_rag_ingest(
     and MLX embedding computation only on new tail chunks.
 
     Args:
-        agent: Optional agent filter ('claude', 'codex', 'opencode', 'omp'). If omitted, synchronizes all.
+        agent: Optional agent filter ('claude', 'codex', 'opencode', 'omp', 'antigravity', 'copilot'). If omitted, synchronizes all.
     """
     _, _, _, _, engine = get_components()
     stats_list = engine.ingest_all(target_agent=agent)
@@ -189,7 +189,7 @@ def main() -> None:
             from importlib.metadata import version
             v = version("agent-raw-rag-mcp")
         except Exception:
-            v = "0.3.1"
+            v = "0.4.0"
         print(f"agent-raw-rag-mcp {v}")
         return
     # Run the standard stdio server

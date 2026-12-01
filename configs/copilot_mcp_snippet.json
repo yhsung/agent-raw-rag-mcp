@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "raw-rag": {
+      "type": "local",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "agent-raw-rag-mcp",
+        "agent-raw-rag-mcp"
+      ],
+      "env": {
+        "HF_HOME": "/Volumes/Samsung980/hf-home/"
+      }
+    }
+  }
+}

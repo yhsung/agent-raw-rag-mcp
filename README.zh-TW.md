@@ -4,7 +4,7 @@
   <a href="README.md">English</a> | <b>繁體中文</b>
 </p>
 
-> 跨 CLI Coding Agent（**Claude Code**、**Codex CLI**、**OpenCode**、**Oh My Pi** 及 **Antigravity**）共用的本機 **Raw-RAG 增量記憶檢索與索引服務**。
+> 跨 CLI Coding Agent（**Claude Code**、**Codex CLI**、**OpenCode**、**Oh My Pi**、**Antigravity** 及 **GitHub Copilot CLI**）共用的本機 **Raw-RAG 增量記憶檢索與索引服務**。
 
 ---
 
@@ -12,7 +12,7 @@
 
 傳統 Coding Agent 在處理長對話時，面臨三大核心痛點：
 1. **消除 `/compact` 滾動壓縮失憶**：CLI Agent 內建的 `/compact`（滾動式 LLM 摘要）實證會造成 **21.9% 永久表徵損失（Representation Loss）**。本服務在旁路以 Append-Only 保存 100% 原始對白切片，壓縮後隨時可按需無損救援。
-2. **跨 Coding Agent 記憶互通**：同一個專案在 Claude Code、Codex、OpenCode、Oh My Pi 與 Antigravity 之間的架構決策、除錯脈絡與測試反覆紀錄集中索引，切換工具不斷線。
+2. **跨 Coding Agent 記憶互通**：同一個專案在 Claude Code、Codex、OpenCode、Oh My Pi、Antigravity 與 GitHub Copilot CLI 之間的架構決策、除錯脈絡與測試反覆紀錄集中索引，切換工具不斷線。
 3. **寫入端零 LLM 呼叫，讀取端免跑本機 Reader LLM**：
    - **寫入端**：僅執行確定性降噪（Deterministic Sanitizer）與 $O(\Delta L)$ 尾部增量切塊，**完全不呼叫任何 LLM**。
    - **檢索端**：利用 Apple Silicon MLX 執行 `Qwen3-Embedding-4B`（粗排 Top-128）+ `Qwen3-Reranker-4B`（精排 Top-15），展開後的完整對話回合直接交給當前宿主 Agent（Claude / GPT / Gemini）自行理解，不額外消耗本機生成模型的記憶體與 KV Cache。
@@ -27,7 +27,7 @@
 flowchart TD
     %% 寫入端管線
     subgraph S1["1. 寫入管線 (Ingestion Pipeline)"]
-        RAW["五大 Agent 原始對白與操作日誌<br/>(Claude / Codex / OpenCode / OMP / Antigravity)"]
+        RAW["六大 Agent 原始對白與操作日誌<br/>(Claude / Codex / OpenCode / OMP / Antigravity / Copilot)"]
         
         INV1["【不變量 1】寫入端零 LLM 呼叫 (Zero-LLM Ingestion)<br/>嚴禁呼叫 LLM 進行摘要、原子事實萃取或三元組抽取"]
         RAW --> INV1
@@ -65,7 +65,7 @@ flowchart TD
 
 ---
 
-## 3. 五大 Agent 原生 Discovery 與日誌支援
+## 3. 六大 Agent 原生 Discovery 與日誌支援
 
 經實測與逆向分析各 Agent 核心機制，本服務提供全自動支援：
 
@@ -76,6 +76,7 @@ flowchart TD
 | **OpenCode** | `~/.local/share/opencode/opencode.db` | `(opencode_db, time_updated)` 唯讀游標串流 | `~/.config/opencode/opencode.jsonc`（`mcp` 節點） |
 | **Oh My Pi (`omp`/`pi`)** | `~/.omp/agent/sessions/<slug>/*.jsonl` | `(file_path, byte_offset)` | **`~/.omp/agent/mcp.json`**（根物件須為 `mcpServers`，支援 `type: "stdio"`） |
 | **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` | `(file_path, byte_offset)` | `~/.gemini/config/mcp_config.json` 與 `settings.json`（`mcpServers`） |
+| **GitHub Copilot CLI** | `~/.copilot/session-state/<uuid>/events.jsonl` | `(file_path, byte_offset)` | `~/.copilot/mcp-config.json`（`mcpServers`，支援 `type: "local"`） |
 
 **OMP 僅使用標準 MCP，不需要 TypeScript Extension。** 伺服器名稱為 `raw-rag` 時，工具名稱為 `mcp__raw_rag_search`、`mcp__raw_rag_recent`、`mcp__raw_rag_ingest` 與 `mcp__raw_rag_status`。若曾安裝舊版 `~/.omp/agent/extensions/raw-rag.ts`，請刪除並重新啟動 OMP；該擴充的原生 `raw_rag_*` 工具使用不相容的執行契約。詳見[遷移步驟](./EXAMPLE.md#b-工具入口與舊版遷移)。
 
@@ -92,7 +93,7 @@ flowchart TD
    - 參數：`project_path: Optional[str]`, `limit_turns: int = 30`
    - 功能：剛開啟 Session 或執行 `/compact` 後，取回該專案最近 $N$ 輪完整上下文。
 3. **`raw_rag_ingest`**
-   - 參數：`agent: Optional[str]`（可選 `'claude'`, `'codex'`, `'opencode'`, `'omp'`, `'antigravity'`）
+   - 參數：`agent: Optional[str]`（可選 `'claude'`, `'codex'`, `'opencode'`, `'omp'`, `'antigravity'`, `'copilot'`）
    - 功能：手動或自動觸發增量日誌寫入與向量運算。
 4. **`raw_rag_status`**
    - 功能：回傳目前的 Sessions 數、Chunks 總數與各 Agent 分佈。

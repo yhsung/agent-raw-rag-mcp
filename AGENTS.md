@@ -1,17 +1,17 @@
 # AGENTS.md — `agent-raw-rag-mcp`
 
-> 本檔案為 AI Coding Agents（Antigravity、Oh My Pi `omp`/`pi`、Claude Code、Codex、OpenCode）進入本專案時的核心作業規範與架構上下文。
+> 本檔案為 AI Coding Agents（Antigravity、Oh My Pi `omp`/`pi`、Claude Code、Codex、OpenCode、GitHub Copilot CLI）進入本專案時的核心作業規範與架構上下文。
 > 與使用者溝通一律使用**正體中文（Traditional Chinese）**。
 
 ---
 
 ## 1. 專案目標（Project Goal）
 
-將論文 **`Raw-RAG`**（*Is Complex Agentic Memory Always Needed? Naive RAG Is Stronger Than We Thought*, arXiv:2610.30755）經實證最有效的記憶機制，封裝為跨五大 CLI Coding Agent（**Antigravity**、**Claude Code**、**Codex CLI**、**OpenCode**、**Oh My Pi**）共用的本機 **MCP 記憶檢索與增量索引服務（`agent-raw-rag-mcp`）**。
+將論文 **`Raw-RAG`**（*Is Complex Agentic Memory Always Needed? Naive RAG Is Stronger Than We Thought*, arXiv:2610.30755）經實證最有效的記憶機制，封裝為跨六大 CLI Coding Agent（**Antigravity**、**Claude Code**、**Codex CLI**、**OpenCode**、**Oh My Pi**、**GitHub Copilot CLI**）共用的本機 **MCP 記憶檢索與增量索引服務（`agent-raw-rag-mcp`）**。
 
 ### 核心解決痛點
 1. **消除 `/compact` 有損壓縮失憶**：CLI Agent 內建的 `/compact`（滾動摘要）實證會造成 **21.9% 永久表徵損失（Representation Loss）**。本服務在旁路以 Append-Only 保存 100% 原始對白切片，壓縮後可隨時按需無損救援。
-2. **跨工具記憶互通**：同一專案在 Antigravity、Claude Code、Codex、OpenCode、Oh My Pi 之間的討論、架構決策與除錯脈絡寫入同一索引，切換工具不斷線。
+2. **跨工具記憶互通**：同一專案在 Antigravity、Claude Code、Codex、OpenCode、Oh My Pi、GitHub Copilot CLI 之間的討論、架構決策與除錯脈絡寫入同一索引，切換工具不斷線。
 3. **寫入端零 LLM 呼叫、讀取端免跑本機 Reader LLM**：
    - 寫入端僅做確定性降噪（Deterministic Sanitizer）與尾部增量切塊 $O(\Delta L)$，**0 次 LLM 呼叫**。
    - 讀取端僅使用本機 Apple Silicon MLX 執行 `Qwen3-Embedding-4B`（粗排 Top-128）+ `Qwen3-Reranker-4B`（精排 Top-15），直接將展開後的完整對話回合回傳給當前 CLI Agent（由 Claude / GPT / Gemini 自身擔任 Reader LLM），省去本機大型 Reader LLM 的 KV Cache 與統一記憶體開銷。
@@ -55,12 +55,13 @@
    - 這是一台 **64GB Apple Silicon Mac**。
    - Embedding（`Qwen/Qwen3-Embedding-4B` 或 MLX 4-bit 量化版）與 Reranker（`Qwen/Qwen3-Reranker-4B` 或 MLX 4-bit 量化版）**優先使用 MLX**，禁止預設使用會造成 Metal graph cache / swap 暴增的 PyTorch MPS。
    - 本專案**不需要啟動本機 LLM 生成伺服器**（Reader 由宿主 CLI Agent 擔任）。
-3. **本機五大 CLI 工具之真實資料來源路徑**：
+3. **本機六大 CLI 工具之真實資料來源路徑**：
    - **Antigravity (`agy`)**：`~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`
    - **Claude Code (`claude`)**：`~/.claude/projects/<project-slug>/*.jsonl`
    - **Codex CLI (`codex`)**：`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`
    - **OpenCode (`opencode`)**：`~/.local/share/opencode/opencode.db`（SQLite 資料庫，注意目前已達 **3.19 GB**，讀取時務必使用 SQLite 游標與欄位過濾，不可全表載入記憶體）
    - **Oh My Pi (`omp` / `pi`)**：`~/.omp/agent/sessions/<project-slug>/*.jsonl`（以及 `~/.omp/agent/agent.db`）
+   - **GitHub Copilot CLI (`copilot`)**：`~/.copilot/session-state/<uuid>/events.jsonl`（搭配同目錄 `workspace.yaml`）
 4. **本機資料目錄保護（Local Data & Git Tracking Protection）**：
    - `data/` 目錄專門存放本機擷取之原始對白切片、SQLite 資料庫（如 `raw_rag.db`）、向量索引與快取，屬於本機環境與敏感對話資料，專案已於 `.gitignore` 設定忽略。
    - **嚴禁將 `data/` 或其內部任何檔案納入 git tracking**（禁止 `git add data/`、`git add -f data/` 或從 `.gitignore` 移除）。
@@ -96,9 +97,9 @@
 
 本專案的核心里程碑已全數完成實作與自動化驗證（詳見各單元測試與 [`PLAN.md`](./PLAN.md)）。以下為各核心模組的架構職責指引與維護規範，後續擴充或調整時須嚴格遵循其責任劃分：
 
-- [x] **Phase 1：確定性降噪器與四合一增量解析器（`src/agent_raw_rag/parsers/`）**
+- [x] **Phase 1：確定性降噪器與多來源增量解析器（`src/agent_raw_rag/parsers/`）**
   - `sanitizer.py`：純文字降噪，嚴格執行零 LLM 規則。負責截斷工具呼叫輸出、剝除原始碼全文及 giant diff，僅保留失敗 stderr（最多 15 行）與 100% 原始對白本文。
-  - `claude_parser.py`、`codex_parser.py`、`opencode_parser.py`、`omp_parser.py`：針對四大 CLI 工具各自的儲存結構（JSONL 與 SQLite），維護增量讀取游標（`byte_offset`、`last_message_id`、`time_created`），確保重複呼叫不產生重複轉錄。
+  - `claude_parser.py`、`codex_parser.py`、`opencode_parser.py`、`omp_parser.py`、`antigravity_parser.py`、`copilot_parser.py`：針對六大 CLI 工具各自的儲存結構（JSONL 與 SQLite），維護增量讀取游標（`byte_offset`、`last_message_id`、`time_created`），確保重複呼叫不產生重複轉錄。
 - [x] **Phase 2：增量尾部切塊與儲存引擎（`src/agent_raw_rag/engine/chunker.py` & `store.py`）**
   - `chunker.py`：以 `tiktoken` (`cl100k_base`) 實作 256-token 窗口（步長 224 tokens，重疊 32 tokens）的 $O(\Delta L)$ 尾部增量切塊，並同時產生高精度的 `turn_spans` 回合映射表。
   - `store.py`：以 SQLite 為核心儲存（`sessions`、`chunks`、`ingestion_cursors`），以二進位快取管理 Dense 向量索引，支援事務一致性與增量快照。會話回合脈絡直接以 `turn_context_json` 緊湊序列化儲存於 `sessions` 表中，避免獨立 `turns` 表在十萬級對白下引發數百萬行索引膨脹與 WAL 鎖競爭，維持極致低儲存開銷。
@@ -108,9 +109,9 @@
 - [x] **Phase 4：MCP Server 與 CLI 增量寫入命令（`src/agent_raw_rag/mcp_server.py` & `cli.py`）**
   - `mcp_server.py`：向宿主 CLI Agents 暴露標準 MCP 工具集（`raw_rag_search`、`raw_rag_recent`、`raw_rag_ingest`、`raw_rag_status`），提供零延遲跨工具記憶存取。
   - `cli.py`：提供獨立命令列工具（`agent-raw-rag`），支援單次/批次增量匯入、手動檢索驗證與系統狀態巡檢。
-- [x] **Phase 5：四大 CLI Agent 接線腳本與端到端驗證（`configs/` & `tests/`）**
-  - `configs/` 與 `mcp.json`：維護 Claude Code（Hook）、Codex CLI（TOML）、OpenCode（JSON）、Oh My Pi（標準 stdio MCP JSON）之接入配置。OMP 不安裝原生工具擴充；伺服器名稱為 `raw-rag` 時，工具使用 `mcp__raw_rag_*` 名稱。
-  - `tests/`：涵蓋降噪器、四大解析器、尾部切塊、SQLite 儲存、MLX 兩階段檢索與 MCP 協定的端到端自動化測試套件。
+- [x] **Phase 5：多 Agent 接線腳本與端到端驗證（`configs/` & `tests/`）**
+  - `configs/` 與 `mcp.json`：維護 Claude Code（Hook）、Codex CLI（TOML）、OpenCode（JSON）、Oh My Pi（標準 stdio MCP JSON）、GitHub Copilot CLI（`copilot_mcp_snippet.json`）之接入配置。OMP 不安裝原生工具擴充；伺服器名稱為 `raw-rag` 時，工具使用 `mcp__raw_rag_*` 名稱。
+  - `tests/`：涵蓋降噪器、六大解析器、尾部切塊、SQLite 儲存、MLX 兩階段檢索與 MCP 協定的端到端自動化測試套件。
 
 ---
 

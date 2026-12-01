@@ -145,6 +145,7 @@ def test_atomic_transaction_rollback_preserves_cursors(tmp_path: Path):
             opencode=SourceItemConfig(enabled=False, path=""),
             oh_my_pi=SourceItemConfig(enabled=False, path=""),
             antigravity=SourceItemConfig(enabled=False, path=""),
+            copilot=SourceItemConfig(enabled=False, path=""),
         ),
     )
     engine = IngestionEngine(cfg)

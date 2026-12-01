@@ -86,6 +86,7 @@ def test_cross_agent_batching_single_forward_pass(tmp_path: Path):
             opencode=SourceItemConfig(enabled=False, path=""),
             oh_my_pi=SourceItemConfig(enabled=False, path=""),
             antigravity=SourceItemConfig(enabled=True, path=str(antigravity_dir)),
+            copilot=SourceItemConfig(enabled=False, path=""),
         ),
     )
     engine = IngestionEngine(cfg)
@@ -162,6 +163,7 @@ def test_collect_omp_skips_advisor_and_changes_files(tmp_path: Path):
             opencode=SourceItemConfig(enabled=False, path=""),
             oh_my_pi=SourceItemConfig(enabled=True, path=str(omp_dir)),
             antigravity=SourceItemConfig(enabled=False, path=""),
+            copilot=SourceItemConfig(enabled=False, path=""),
         ),
     )
     engine = IngestionEngine(cfg)
@@ -194,6 +196,7 @@ def test_checkpointed_commit_splits_large_backlog(tmp_path: Path):
             opencode=SourceItemConfig(enabled=False, path=""),
             oh_my_pi=SourceItemConfig(enabled=True, path=str(omp_dir.parent)),
             antigravity=SourceItemConfig(enabled=False, path=""),
+            copilot=SourceItemConfig(enabled=False, path=""),
         ),
     )
     engine = IngestionEngine(cfg)
